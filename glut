@@ -1,0 +1,931 @@
+#include <GL/glut.h>
+#include <cmath>
+#include <cstring>
+
+// ---------------- GLOBALS ----------------
+float lightIntensity = 1.0f;
+bool decreasing = true;
+
+// Cycles
+float cycleX1 = -600.0f;   // left to right
+float cycleX2 = 600.0f;    // right to left
+float wheelAngle = 0.0f;
+float pedalAngle = 0.0f;
+const float cycleY = -150.0f;
+const float cycleScale = 0.42f;   // reduced size to match old car and human scale
+
+// Birds (with wing flapping)
+struct Bird {
+    float x, y;
+    float vx;
+    float wingPhase;
+};
+Bird birds[] = {
+    {-420, 320,  1.6f, 0.0f},
+    {-560, 360,  1.2f, 1.0f},
+    {-500, 400,  1.8f, 2.0f}
+};
+const int birdCount = sizeof(birds) / sizeof(Bird);
+
+// Clouds (move behind buildings)
+float cloud1X = -300;
+float cloud2X = 100;
+float cloudSpeed = 1.0f;
+
+// Fields and walkway geometry
+const int groundTop = 0;
+const int roadTop = -120;
+
+// Field bounds
+const int fieldLeftX   = -260;
+const int fieldRightX  = 360;
+const int fieldTopY    = -20;
+const int fieldBottomY = -118;
+
+// Walkway polygon points (trapezoid)
+struct Pt { float x, y; };
+Pt walkway[4] = {
+    {35, 0},
+    {65, 0},
+    {90, -120},
+    {10, -120}
+};
+
+// Safe boundary fence
+const int fenceLeft   = -240;
+const int fenceRight  = 340;
+const int fenceTop    = -30;
+const int fenceBottom = -110;
+
+// Kids playing on both fields
+struct Kid {
+    float x, y;
+    float vx;
+    bool facingRight;
+    float armSwing;
+    float shirtR, shirtG, shirtB;
+};
+Kid leftFieldKids[] = {
+    {-220, -60,  0.8f, true,  0.0f, 0.10f, 0.40f, 0.90f},
+    {-180, -80, -0.7f, false, 0.0f, 0.90f, 0.30f, 0.20f},
+    {-140, -50,  0.6f, true,  0.0f, 0.20f, 0.80f, 0.30f},
+    {-100, -95, -0.5f, false, 0.0f, 0.85f, 0.65f, 0.10f},
+    {-60,  -70,  0.9f, true,  0.0f, 0.30f, 0.60f, 0.95f}
+};
+Kid rightFieldKids[] = {
+    {120, -60,  -0.6f, false, 0.0f, 0.10f, 0.40f, 0.90f},
+    {160, -90,   0.7f, true,  0.0f, 0.90f, 0.30f, 0.20f},
+    {200, -50,  -0.5f, false, 0.0f, 0.20f, 0.80f, 0.30f},
+    {240, -95,   0.8f, true,  0.0f, 0.85f, 0.65f, 0.10f},
+    {280, -70,  -0.9f, false, 0.0f, 0.30f, 0.60f, 0.95f}
+};
+const int leftKidsCount = sizeof(leftFieldKids) / sizeof(Kid);
+const int rightKidsCount = sizeof(rightFieldKids) / sizeof(Kid);
+
+// One kid with backpack entering school
+struct BackpackKid {
+    float t;
+    bool entering;
+} bpKid = {0.0f, true};
+
+// ---------------- INIT ----------------
+void init() {
+    glClearColor(0.6f, 0.9f, 1.0f, 1.0f);
+    gluOrtho2D(-500, 500, -300, 500);
+}
+
+// ---------------- CIRCLE ----------------
+void drawCircle(float cx, float cy, float r, bool filled = false) {
+    if (filled) glBegin(GL_POLYGON);
+    else glBegin(GL_LINE_LOOP);
+
+    for (int i = 0; i < 360; i++) {
+        float a = i * 3.1415926f / 180.0f;
+        glVertex2f(cx + cos(a) * r, cy + sin(a) * r);
+    }
+    glEnd();
+}
+
+// ---------------- SUN ----------------
+void drawSun() {
+    float centerX = 350;
+    float centerY = 400;
+    float radius = 35;
+    int rays = 12;
+
+    glColor3f(1.0f, 0.87f, 0.13f);
+    glBegin(GL_TRIANGLE_FAN);
+    glVertex2f(centerX, centerY);
+    for (int i = 0; i <= 100; i++) {
+        float angle = 2.0f * 3.1415926f * i / 100;
+        glVertex2f(centerX + cos(angle) * radius,
+                   centerY + sin(angle) * radius);
+    }
+    glEnd();
+
+    glLineWidth(3);
+    glColor3f(1.0f, 0.9f, 0.2f);
+    glBegin(GL_LINES);
+    float rayExtension = 25.0f * lightIntensity;
+    for (int i = 0; i < rays; i++) {
+        float angle = 2.0f * 3.1415926f * i / rays;
+        float x1 = centerX + cos(angle) * (radius + 5);
+        float y1 = centerY + sin(angle) * (radius + 5);
+        float x2 = centerX + cos(angle) * (radius + 5 + rayExtension);
+        float y2 = centerY + sin(angle) * (radius + 5 + rayExtension);
+        glVertex2f(x1, y1);
+        glVertex2f(x2, y2);
+    }
+    glEnd();
+}
+
+// ---------------- GROUND ----------------
+void drawGround() {
+    glColor3f(0.20f, 0.80f, 0.20f);
+    glBegin(GL_POLYGON);
+    glVertex2f(-500, groundTop);
+    glVertex2f(500, groundTop);
+    glVertex2f(500, -120);
+    glVertex2f(-500, -120);
+    glEnd();
+}
+
+// ---------------- ROAD ----------------
+void drawRoad() {
+    glColor3f(0.10f, 0.10f, 0.10f);
+    glBegin(GL_POLYGON);
+    glVertex2f(-500, -120);
+    glVertex2f(500, -120);
+    glVertex2f(500, -220);
+    glVertex2f(-500, -220);
+    glEnd();
+
+    glColor3f(1, 1, 1);
+    for (int x = -450; x <= 450; x += 150) {
+        glBegin(GL_POLYGON);
+        glVertex2f(x, -165);
+        glVertex2f(x + 60, -165);
+        glVertex2f(x + 60, -175);
+        glVertex2f(x, -175);
+        glEnd();
+    }
+}
+
+// ---------------- MOUNTAINS ----------------
+void drawMountains() {
+    glColor3f(0.6f, 0.4f, 0.2f);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-450, 0);
+    glVertex2f(-300, 200);
+    glVertex2f(-150, 0);
+    glEnd();
+
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-200, 0);
+    glVertex2f(0, 250);
+    glVertex2f(200, 0);
+    glEnd();
+
+    glBegin(GL_TRIANGLES);
+    glVertex2f(150, 0);
+    glVertex2f(350, 200);
+    glVertex2f(500, 0);
+    glEnd();
+}
+
+// ---------------- TREE ----------------
+void drawTree(int x, int y) {
+    glColor3f(0.5f, 0.3f, 0.1f);
+    glBegin(GL_POLYGON);
+    glVertex2f(x - 10, y);
+    glVertex2f(x + 10, y);
+    glVertex2f(x + 10, y + 40);
+    glVertex2f(x - 10, y + 40);
+    glEnd();
+
+    glColor3f(0.0f, 0.5f, 0.0f);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(x - 40, y + 40);
+    glVertex2f(x + 40, y + 40);
+    glVertex2f(x, y + 120);
+    glEnd();
+}
+
+// ---------------- HOUSE ----------------
+void drawHouse() {
+    glColor3f(0.4f, 0.4f, 0.8f);
+    glBegin(GL_POLYGON);
+    glVertex2f(-400, 0);
+    glVertex2f(-250, 0);
+    glVertex2f(-250, 150);
+    glVertex2f(-400, 150);
+    glEnd();
+
+    glColor3f(0.8f, 0.1f, 0.1f);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-420, 150);
+    glVertex2f(-230, 150);
+    glVertex2f(-325, 230);
+    glEnd();
+
+    glColor3f(0.5f, 0.2f, 0.1f);
+    glBegin(GL_POLYGON);
+    glVertex2f(-350, 0);
+    glVertex2f(-300, 0);
+    glVertex2f(-300, 70);
+    glVertex2f(-350, 70);
+    glEnd();
+}
+
+// ---------------- KID (WINDOW) ----------------
+void drawKidWindow(float x, float y, bool lookingRight) {
+    glColor3f(0.95f, 0.8f, 0.6f);
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 360; i++) {
+        float a = i * 3.1415926f / 180.0f;
+        glVertex2f(x + cos(a) * 4, y + 6 + sin(a) * 4);
+    }
+    glEnd();
+
+    glColor3f(0.2f, 0.5f, 0.9f);
+    glBegin(GL_POLYGON);
+    glVertex2f(x - 5, y + 2);
+    glVertex2f(x + 5, y + 2);
+    glVertex2f(x + 5, y - 6);
+    glVertex2f(x - 5, y - 6);
+    glEnd();
+
+    glColor3f(0.95f, 0.8f, 0.6f);
+    glLineWidth(2);
+    glBegin(GL_LINES);
+    glVertex2f(x - 5, y);
+    glVertex2f(x - 9, y + 2);
+    glVertex2f(x + 5, y);
+    glVertex2f(x + 9, y + 2);
+    glEnd();
+
+    glPointSize(2);
+    glColor3f(0, 0, 0);
+    glBegin(GL_POINTS);
+    float e = lookingRight ? 1.5f : -1.5f;
+    glVertex2f(x + e, y + 7);
+    glEnd();
+}
+
+// ---------------- SCHOOL ----------------
+void drawSchool() {
+    int baseLeft = -180, baseRight = 280;
+    int baseBottom = 0, baseTop = 280;
+
+    glColor3f(0.05f, 0.1f, 0.45f);
+    glBegin(GL_POLYGON);
+    glVertex2f(baseLeft,  baseBottom);
+    glVertex2f(baseRight, baseBottom);
+    glVertex2f(baseRight, baseTop);
+    glVertex2f(baseLeft,  baseTop);
+    glEnd();
+
+    glColor3f(0.95f, 0.95f, 0.2f);
+    glBegin(GL_POLYGON);
+    glVertex2f(baseLeft - 20, baseTop);
+    glVertex2f(baseRight + 20, baseTop);
+    glVertex2f(baseRight + 20, baseTop + 50);
+    glVertex2f(baseLeft - 20, baseTop + 50);
+    glEnd();
+
+    glColor3f(1, 1, 1);
+    glBegin(GL_POLYGON);
+    glVertex2f(30, baseBottom);
+    glVertex2f(70, baseBottom);
+    glVertex2f(70, baseBottom + 90);
+    glVertex2f(30, baseBottom + 90);
+    glEnd();
+
+    int floors = 3, cols = 4;
+    int floorHeight = 80;
+    int windowW = 40, windowH = 30;
+    int xStart = baseLeft + 20;
+    int xGap = ((baseRight - baseLeft) - 40 - cols * windowW) / (cols - 1);
+
+    glColor3f(0.9f, 0.95f, 1.0f);
+    for (int f = 0; f < floors; f++) {
+        int y = baseBottom + 30 + f * (floorHeight + 10);
+        for (int c = 0; c < cols; c++) {
+            int x = xStart + c * (windowW + xGap);
+
+            glBegin(GL_POLYGON);
+            glVertex2f(x, y);
+            glVertex2f(x + windowW, y);
+            glVertex2f(x + windowW, y + windowH);
+            glVertex2f(x, y + windowH);
+            glEnd();
+
+            glColor3f(0.75f, 0.85f, 1.0f);
+            glBegin(GL_LINE_LOOP);
+            glVertex2f(x, y);
+            glVertex2f(x + windowW, y);
+            glVertex2f(x + windowW, y + windowH);
+            glVertex2f(x, y + windowH);
+            glEnd();
+
+            bool placeKid = ((f + c) % 2 == 0) || (f == 2 && (c == 1 || c == 2));
+            if (placeKid) {
+                drawKidWindow(x + windowW / 2.0f, y + windowH / 2.0f - 4, (c % 2) == 0);
+            }
+            glColor3f(0.9f, 0.95f, 1.0f);
+        }
+    }
+
+    glColor3f(0.0f, 0.0f, 0.0f);
+    const char* text = "USD PRIMARY SCHOOL";
+    float width = 0;
+    for (int i = 0; i < (int)strlen(text); i++)
+        width += glutBitmapWidth(GLUT_BITMAP_HELVETICA_18, text[i]);
+
+    float textX = baseLeft - 20 + ((baseRight + 20 - (baseLeft - 20)) - width) / 2.0f;
+    glRasterPos2f(textX, baseTop + 20);
+    for (int i = 0; i < (int)strlen(text); i++)
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, text[i]);
+}
+
+// ---------------- FIELDS + FENCE ----------------
+void drawFieldsAndFence() {
+    int left = fieldLeftX, right = fieldRightX;
+    int top = fieldTopY, bottom = fieldBottomY;
+
+    glColor3f(0.15f, 0.60f, 0.18f);
+    glBegin(GL_POLYGON);
+    glVertex2f(left,  top);
+    glVertex2f(right, top);
+    glVertex2f(right, bottom);
+    glVertex2f(left,  bottom);
+    glEnd();
+
+    glColor3f(0.85f, 0.90f, 0.85f);
+    glLineWidth(2);
+    glBegin(GL_LINES);
+    glVertex2f((left + right) / 2.0f, top + 5);
+    glVertex2f((left + right) / 2.0f, bottom - 5);
+    glEnd();
+
+    glColor3f(0.85f, 0.85f, 0.85f);
+    glLineWidth(2);
+    glBegin(GL_LINE_LOOP);
+    glVertex2f(fenceLeft,  fenceTop);
+    glVertex2f(fenceRight, fenceTop);
+    glVertex2f(fenceRight, fenceBottom);
+    glVertex2f(fenceLeft,  fenceBottom);
+    glEnd();
+
+    for (int x = fenceLeft; x <= fenceRight; x += 30) {
+        glBegin(GL_LINES);
+        glVertex2f(x, fenceTop);
+        glVertex2f(x, fenceBottom);
+        glEnd();
+    }
+
+    glBegin(GL_LINES);
+    glVertex2f(-180, 0);   glVertex2f(-180, -25);
+    glVertex2f(-180, -25); glVertex2f(fenceLeft, -25);
+
+    glVertex2f(280, 0);    glVertex2f(280, -25);
+    glVertex2f(280, -25);  glVertex2f(fenceRight, -25);
+    glEnd();
+}
+
+// ---------------- WALKWAY ----------------
+void drawWalkway() {
+    glColor3f(0.75f, 0.75f, 0.75f);
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 4; i++) glVertex2f(walkway[i].x, walkway[i].y);
+    glEnd();
+
+    glColor3f(0.6f, 0.6f, 0.6f);
+    glLineWidth(2);
+    glBegin(GL_LINE_LOOP);
+    for (int i = 0; i < 4; i++) glVertex2f(walkway[i].x, walkway[i].y);
+    glEnd();
+}
+
+// ---------------- STREET LIGHT ----------------
+void drawStreetLight(int x) {
+    glColor3f(0.3f, 0.3f, 0.3f);
+    glBegin(GL_POLYGON);
+    glVertex2f(x - 3, -120);
+    glVertex2f(x + 3, -120);
+    glVertex2f(x + 3, -50);
+    glVertex2f(x - 3, -50);
+    glEnd();
+
+    glColor3f(1.0f * lightIntensity, 1.0f * lightIntensity, 0.3f);
+    glBegin(GL_POLYGON);
+    glVertex2f(x - 10, -50);
+    glVertex2f(x + 10, -50);
+    glVertex2f(x + 10, -30);
+    glVertex2f(x - 10, -30);
+    glEnd();
+}
+
+// ---------------- WHEEL ----------------
+void drawWheel(float cx, float cy, float r) {
+    glColor3f(0.0f, 0.0f, 0.0f);
+    drawCircle(cx, cy, r, false);
+    drawCircle(cx, cy, r - 6, false);
+
+    glPushMatrix();
+    glTranslatef(cx, cy, 0.0f);
+    glRotatef(wheelAngle, 0.0f, 0.0f, 1.0f);
+
+    glLineWidth(2);
+    glBegin(GL_LINES);
+    for (int i = 0; i < 6; i++) {
+        float a = i * 2.0f * 3.1415926f / 6.0f;
+        glVertex2f(0, 0);
+        glVertex2f(cos(a) * (r - 8), sin(a) * (r - 8));
+    }
+    glEnd();
+    glPopMatrix();
+
+    glColor3f(0.0f, 0.0f, 0.0f);
+    drawCircle(cx, cy, 4, true);
+}
+
+// ---------------- CYCLE BODY ----------------
+void drawCycleBody(float x, float y) {
+    float rearWheelX  = x;
+    float rearWheelY  = y;
+
+    float frontWheelX = x + 170;
+    float frontWheelY = y;
+
+    float seatX = x + 55;
+    float seatY = y + 85;
+
+    float handleX = x + 145;
+    float handleY = y + 92;
+
+    float pedalX = x + 82;
+    float pedalY = y + 28;
+
+    drawWheel(rearWheelX, rearWheelY, 42);
+    drawWheel(frontWheelX, frontWheelY, 42);
+
+    glColor3f(0.92f, 0.92f, 0.92f);
+    glLineWidth(5);
+
+    glBegin(GL_LINES);
+    glVertex2f(rearWheelX, rearWheelY);
+    glVertex2f(seatX, seatY);
+
+    glVertex2f(seatX, seatY);
+    glVertex2f(handleX, handleY);
+
+    glVertex2f(handleX, handleY);
+    glVertex2f(frontWheelX, frontWheelY);
+
+    glVertex2f(rearWheelX, rearWheelY);
+    glVertex2f(pedalX, pedalY);
+
+    glVertex2f(pedalX, pedalY);
+    glVertex2f(frontWheelX, frontWheelY);
+
+    glVertex2f(seatX, seatY);
+    glVertex2f(pedalX, pedalY);
+    glEnd();
+
+    glColor3f(0.15f, 0.15f, 0.15f);
+    glLineWidth(4);
+    glBegin(GL_LINES);
+    glVertex2f(seatX - 12, seatY + 5);
+    glVertex2f(seatX + 12, seatY + 5);
+    glEnd();
+
+    glBegin(GL_LINES);
+    glVertex2f(handleX, handleY);
+    glVertex2f(handleX + 18, handleY + 8);
+    glEnd();
+
+    glColor3f(0.0f, 0.0f, 0.0f);
+    drawCircle(pedalX, pedalY, 6, true);
+}
+
+// ---------------- CYCLIST ----------------
+void drawCyclist(float x, float y, bool facingRight,
+                 float shirtR = 0.15f, float shirtG = 0.45f, float shirtB = 0.90f) {
+    float seatX = x + 55;
+    float seatY = y + 85;
+
+    float handleX = x + 145;
+    float handleY = y + 92;
+
+    float pedalCX = x + 82;
+    float pedalCY = y + 28;
+    float crankR = 12.0f;
+
+    float hipX = seatX - 5;
+    float hipY = seatY + 5;
+
+    float chestX = hipX + 22;
+    float chestY = hipY + 20;
+
+    float headX = chestX + 14;
+    float headY = chestY + 16;
+
+    float foot1X = pedalCX + cos(pedalAngle) * crankR;
+    float foot1Y = pedalCY + sin(pedalAngle) * crankR;
+
+    float foot2X = pedalCX + cos(pedalAngle + 3.1415926f) * crankR;
+    float foot2Y = pedalCY + sin(pedalAngle + 3.1415926f) * crankR;
+
+    glColor3f(0.95f, 0.8f, 0.6f);
+    drawCircle(headX, headY, 10, true);
+
+    glPointSize(3);
+    glColor3f(0, 0, 0);
+    glBegin(GL_POINTS);
+    if (facingRight) {
+        glVertex2f(headX + 2, headY + 2);
+        glVertex2f(headX + 6, headY + 2);
+    } else {
+        glVertex2f(headX - 2, headY + 2);
+        glVertex2f(headX - 6, headY + 2);
+    }
+    glEnd();
+
+    glColor3f(shirtR, shirtG, shirtB);
+    glBegin(GL_POLYGON);
+    glVertex2f(hipX - 8, hipY + 2);
+    glVertex2f(chestX + 8, chestY + 4);
+    glVertex2f(chestX + 2, chestY - 16);
+    glVertex2f(hipX - 12, hipY - 10);
+    glEnd();
+
+    glColor3f(0.1f, 0.1f, 0.1f);
+    glBegin(GL_POLYGON);
+    glVertex2f(hipX - 10, hipY - 8);
+    glVertex2f(hipX + 8, hipY - 6);
+    glVertex2f(hipX + 6, hipY - 18);
+    glVertex2f(hipX - 12, hipY - 20);
+    glEnd();
+
+    glLineWidth(3);
+    glColor3f(0.95f, 0.8f, 0.6f);
+    glBegin(GL_LINES);
+    glVertex2f(chestX, chestY - 2);
+    glVertex2f(handleX + 2, handleY + 2);
+
+    glVertex2f(chestX - 4, chestY - 4);
+    glVertex2f(handleX - 6, handleY - 1);
+    glEnd();
+
+    float knee1X = hipX + 2;
+    float knee1Y = hipY - 16 + sin(pedalAngle) * 5;
+
+    float knee2X = hipX + 12;
+    float knee2Y = hipY - 16 + sin(pedalAngle + 3.1415926f) * 5;
+
+    glColor3f(0.1f, 0.1f, 0.1f);
+    glBegin(GL_LINES);
+    glVertex2f(hipX - 1, hipY - 12);
+    glVertex2f(knee1X, knee1Y);
+    glVertex2f(knee1X, knee1Y);
+    glVertex2f(foot1X, foot1Y);
+
+    glVertex2f(hipX + 7, hipY - 12);
+    glVertex2f(knee2X, knee2Y);
+    glVertex2f(knee2X, knee2Y);
+    glVertex2f(foot2X, foot2Y);
+    glEnd();
+
+    glColor3f(0.0f, 0.0f, 0.0f);
+    glBegin(GL_LINES);
+    glVertex2f(pedalCX, pedalCY);
+    glVertex2f(foot1X, foot1Y);
+
+    glVertex2f(pedalCX, pedalCY);
+    glVertex2f(foot2X, foot2Y);
+    glEnd();
+
+    glBegin(GL_LINES);
+    glVertex2f(foot1X - 4, foot1Y);
+    glVertex2f(foot1X + 4, foot1Y);
+
+    glVertex2f(foot2X - 4, foot2Y);
+    glVertex2f(foot2X + 4, foot2Y);
+    glEnd();
+}
+
+// ---------------- BIRD ----------------
+void drawBird(float x, float y, float wingPhase) {
+    glColor3f(0.1f, 0.1f, 0.1f);
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 360; i++) {
+        float angle = i * 3.1415926f / 180.0f;
+        glVertex2f(x + cos(angle) * 11, y + sin(angle) * 6);
+    }
+    glEnd();
+
+    float flap = sin(wingPhase) * 12.0f + 6.0f;
+    glLineWidth(3);
+    glColor3f(0.15f, 0.15f, 0.15f);
+    glBegin(GL_LINES);
+    glVertex2f(x - 5, y + 2);
+    glVertex2f(x - flap, y + flap * 0.6f);
+
+    glVertex2f(x + 5, y + 2);
+    glVertex2f(x + flap, y + flap * 0.6f);
+    glEnd();
+
+    glColor3f(0.9f, 0.7f, 0.1f);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(x + 12, y);
+    glVertex2f(x + 18, y + 2);
+    glVertex2f(x + 12, y + 4);
+    glEnd();
+}
+
+// ---------------- CLOUD ----------------
+void drawCloud(float x, float y) {
+    glColor3f(0.78f, 0.78f, 0.78f);
+
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 360; i++)
+        glVertex2f(x + cos(i * 3.14159f / 180.0f) * 50,
+                   y + sin(i * 3.14159f / 180.0f) * 25);
+    glEnd();
+
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 360; i++)
+        glVertex2f(x + 60 + cos(i * 3.14159f / 180.0f) * 50,
+                   y + 10 + sin(i * 3.14159f / 180.0f) * 25);
+    glEnd();
+
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 360; i++)
+        glVertex2f(x - 60 + cos(i * 3.14159f / 180.0f) * 50,
+                   y + 20 + sin(i * 3.14159f / 180.0f) * 25);
+    glEnd();
+}
+
+// ---------------- STUDENT ----------------
+void drawStudent(float x, float y, bool facingRight, float armSwingPhase,
+                 float shirtR = 0.1f, float shirtG = 0.4f, float shirtB = 0.9f) {
+    glColor3f(0.95f, 0.8f, 0.6f);
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 360; i++) {
+        float a = i * 3.1415926f / 180.0f;
+        glVertex2f(x + cos(a) * 6, y + 20 + sin(a) * 6);
+    }
+    glEnd();
+
+    glColor3f(shirtR, shirtG, shirtB);
+    glBegin(GL_POLYGON);
+    glVertex2f(x - 7, y + 6);
+    glVertex2f(x + 7, y + 6);
+    glVertex2f(x + 7, y - 8);
+    glVertex2f(x - 7, y - 8);
+    glEnd();
+
+    glColor3f(0.1f, 0.1f, 0.1f);
+    glBegin(GL_POLYGON);
+    glVertex2f(x - 7, y - 8);
+    glVertex2f(x + 7, y - 8);
+    glVertex2f(x + 7, y - 18);
+    glVertex2f(x - 7, y - 18);
+    glEnd();
+
+    float swing = sin(armSwingPhase) * 6.0f;
+    glLineWidth(2);
+    glColor3f(0.95f, 0.8f, 0.6f);
+    glBegin(GL_LINES);
+    glVertex2f(x - 7, y + 4);
+    glVertex2f(x - 15, y + 4 + swing);
+    glVertex2f(x + 7, y + 4);
+    glVertex2f(x + 15, y + 4 - swing);
+    glEnd();
+
+    glBegin(GL_LINES);
+    glVertex2f(x - 3, y - 18);
+    glVertex2f(x - 3, y - 28 - swing * 0.3f);
+    glVertex2f(x + 3, y - 18);
+    glVertex2f(x + 3, y - 28 + swing * 0.3f);
+    glEnd();
+
+    glPointSize(3);
+    glColor3f(0, 0, 0);
+    glBegin(GL_POINTS);
+    float eyeOffset = facingRight ? 2.0f : -2.0f;
+    glVertex2f(x + eyeOffset, y + 21);
+    glVertex2f(x + eyeOffset + (facingRight ? 3.0f : -3.0f), y + 21);
+    glEnd();
+}
+
+// ---------------- BACKPACK KID ----------------
+void drawBackpackKid(float t) {
+    float xStart = (walkway[2].x + walkway[3].x) * 0.5f;
+    float yStart = (walkway[2].y + walkway[3].y) * 0.5f;
+    float xEnd   = (walkway[0].x + walkway[1].x) * 0.5f;
+    float yEnd   = (walkway[0].y + walkway[1].y) * 0.5f;
+
+    float x = xStart + (xEnd - xStart) * t;
+    float y = yStart + (yEnd - yStart) * t;
+
+    bool facingRight = true;
+    float swingPhase = t * 6.28318f * 2.0f;
+
+    drawStudent(x, y, facingRight, swingPhase, 0.15f, 0.45f, 0.85f);
+
+    glColor3f(0.25f, 0.20f, 0.10f);
+    glBegin(GL_POLYGON);
+    glVertex2f(x - 9, y + 4);
+    glVertex2f(x + 1, y + 4);
+    glVertex2f(x + 1, y - 10);
+    glVertex2f(x - 9, y - 10);
+    glEnd();
+
+    glColor3f(0.18f, 0.15f, 0.08f);
+    glLineWidth(2);
+    glBegin(GL_LINES);
+    glVertex2f(x + 1, y + 4);
+    glVertex2f(x + 7, y - 6);
+    glEnd();
+}
+
+// ---------------- DRAW FULL CYCLE ----------------
+void drawFullCycleRight(float x, float y) {
+    glPushMatrix();
+    glTranslatef(x, y, 0.0f);
+    glScalef(cycleScale, cycleScale, 1.0f);
+    drawCycleBody(0, 0);
+    drawCyclist(0, 0, true, 0.2f, 0.5f, 0.9f);
+    glPopMatrix();
+}
+
+void drawFullCycleLeft(float x, float y) {
+    glPushMatrix();
+    glTranslatef(x + 170.0f * cycleScale, y, 0.0f);
+    glScalef(-cycleScale, cycleScale, 1.0f);
+    drawCycleBody(0, 0);
+    drawCyclist(0, 0, true, 0.2f, 0.5f, 0.9f);
+    glPopMatrix();
+}
+
+// ---------------- DISPLAY ----------------
+void display() {
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    drawSun();
+    drawGround();
+    drawMountains();
+
+    drawCloud(cloud1X, 360);
+    drawCloud(cloud2X, 420);
+
+    drawHouse();
+    drawSchool();
+
+    drawTree(-480, 0);
+    drawTree(-200, 0);
+    drawTree(80,  0);
+    drawTree(380, 0);
+
+    drawFieldsAndFence();
+    drawWalkway();
+
+    drawRoad();
+
+    drawStreetLight(-400);
+    drawStreetLight(-200);
+    drawStreetLight(0);
+    drawStreetLight(200);
+    drawStreetLight(400);
+
+    // Cycles (scaled down)
+    drawFullCycleRight(cycleX1, cycleY);
+    drawFullCycleLeft(cycleX2, cycleY);
+
+    for (int i = 0; i < birdCount; i++) {
+        drawBird(birds[i].x, birds[i].y, birds[i].wingPhase);
+    }
+
+    for (int i = 0; i < leftKidsCount; i++) {
+        drawStudent(leftFieldKids[i].x, leftFieldKids[i].y,
+                    leftFieldKids[i].facingRight, leftFieldKids[i].armSwing,
+                    leftFieldKids[i].shirtR, leftFieldKids[i].shirtG, leftFieldKids[i].shirtB);
+    }
+
+    for (int i = 0; i < rightKidsCount; i++) {
+        drawStudent(rightFieldKids[i].x, rightFieldKids[i].y,
+                    rightFieldKids[i].facingRight, rightFieldKids[i].armSwing,
+                    rightFieldKids[i].shirtR, rightFieldKids[i].shirtG, rightFieldKids[i].shirtB);
+    }
+
+    drawBackpackKid(bpKid.t);
+
+    glutSwapBuffers();
+}
+
+// ---------------- TIMER ----------------
+void timer(int) {
+    if (decreasing) lightIntensity -= 0.05f;
+    else            lightIntensity += 0.05f;
+    if (lightIntensity <= 0.2f) decreasing = false;
+    if (lightIntensity >= 1.0f) decreasing = true;
+
+    // Cycles
+    cycleX1 += 4.0f;
+    cycleX2 -= 4.0f;
+
+    wheelAngle -= 6.0f;
+    pedalAngle -= 0.18f;
+
+    if (pedalAngle < -6.28318f)
+        pedalAngle += 6.28318f;
+
+    if (cycleX1 > 600) cycleX1 = -700;
+    if (cycleX2 < -700) cycleX2 = 600;
+
+    // Clouds
+    cloud1X += cloudSpeed;
+    cloud2X += cloudSpeed;
+    if (cloud1X > 600) cloud1X = -600;
+    if (cloud2X > 600) cloud2X = -600;
+
+    // Birds
+    for (int i = 0; i < birdCount; i++) {
+        birds[i].x += birds[i].vx;
+        birds[i].wingPhase += 0.25f + 0.05f * i;
+        if (birds[i].wingPhase > 6.28318f) birds[i].wingPhase -= 6.28318f;
+        if (birds[i].x > 520) birds[i].x = -520;
+    }
+
+    // Left field kids
+    float leftBound = fieldLeftX + 20;
+    float rightBound = (walkway[3].x + walkway[2].x) * 0.5f - 15;
+    for (int i = 0; i < leftKidsCount; i++) {
+        leftFieldKids[i].x += leftFieldKids[i].vx;
+        leftFieldKids[i].armSwing += 0.2f;
+        if (leftFieldKids[i].armSwing > 6.28318f) leftFieldKids[i].armSwing -= 6.28318f;
+
+        if (leftFieldKids[i].x < leftBound) {
+            leftFieldKids[i].x = leftBound;
+            leftFieldKids[i].vx = fabs(leftFieldKids[i].vx);
+            leftFieldKids[i].facingRight = true;
+        } else if (leftFieldKids[i].x > rightBound) {
+            leftFieldKids[i].x = rightBound;
+            leftFieldKids[i].vx = -fabs(leftFieldKids[i].vx);
+            leftFieldKids[i].facingRight = false;
+        }
+
+        if (leftFieldKids[i].y < fieldBottomY + 10) leftFieldKids[i].y = fieldBottomY + 10;
+        if (leftFieldKids[i].y > fieldTopY - 10)    leftFieldKids[i].y = fieldTopY - 10;
+    }
+
+    // Right field kids
+    float leftBoundR = (walkway[3].x + walkway[2].x) * 0.5f + 15;
+    float rightBoundR = fieldRightX - 20;
+    for (int i = 0; i < rightKidsCount; i++) {
+        rightFieldKids[i].x += rightFieldKids[i].vx;
+        rightFieldKids[i].armSwing += 0.2f;
+        if (rightFieldKids[i].armSwing > 6.28318f) rightFieldKids[i].armSwing -= 6.28318f;
+
+        if (rightFieldKids[i].x < leftBoundR) {
+            rightFieldKids[i].x = leftBoundR;
+            rightFieldKids[i].vx = fabs(rightFieldKids[i].vx);
+            rightFieldKids[i].facingRight = true;
+        } else if (rightFieldKids[i].x > rightBoundR) {
+            rightFieldKids[i].x = rightBoundR;
+            rightFieldKids[i].vx = -fabs(rightFieldKids[i].vx);
+            rightFieldKids[i].facingRight = false;
+        }
+
+        if (rightFieldKids[i].y < fieldBottomY + 10) rightFieldKids[i].y = fieldBottomY + 10;
+        if (rightFieldKids[i].y > fieldTopY - 10)    rightFieldKids[i].y = fieldTopY - 10;
+    }
+
+    // Backpack kid
+    if (bpKid.entering) {
+        bpKid.t += 0.01f;
+        if (bpKid.t >= 1.0f) {
+            bpKid.t = 0.0f;
+        }
+    }
+
+    glutPostRedisplay();
+    glutTimerFunc(50, timer, 0);
+}
+
+// ---------------- MAIN ----------------
+int main(int argc, char** argv) {
+    glutInit(&argc, argv);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB);
+    glutInitWindowSize(900, 700);
+    glutCreateWindow("USD Primary School - Cycles Replaced");
+
+    init();
+    glutDisplayFunc(display);
+    glutTimerFunc(50, timer, 0);
+
+    glutMainLoop();
+    return 0;
+}
